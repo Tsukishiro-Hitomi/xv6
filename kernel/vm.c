@@ -188,7 +188,7 @@ mappages(pagetable_t pagetable, uint64 va, uint64 size, uint64 pa, int perm)
 }
 
 // Remove npages of mappings starting from va. va must be
-// page-aligned. The mappings must exist.
+// page-aligned. Unmapped pages are tolerated for lazy address spaces.
 // Optionally free the physical memory.
 void
 uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
@@ -203,11 +203,9 @@ uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
   for(a = va; a < va + npages*PGSIZE; a += sz){
     sz = PGSIZE;
     if((pte = walk(pagetable, a, 0)) == 0)
-      panic("uvmunmap: walk");
-    if((*pte & PTE_V) == 0) {
-      printf("va=%ld pte=%ld\n", a, *pte);
-      panic("uvmunmap: not mapped");
-    }
+      continue;
+    if((*pte & PTE_V) == 0)
+      continue;
     if(PTE_FLAGS(*pte) == PTE_V)
       panic("uvmunmap: not a leaf");
     if(do_free){
@@ -340,26 +338,32 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
   pte_t *pte;
   uint64 pa, i;
   uint flags;
-  char *mem;
-  int szinc;
 
-  for(i = 0; i < sz; i += szinc){
-    szinc = PGSIZE;
-    szinc = PGSIZE;
-    if((pte = walk(old, i, 0)) == 0)
-      panic("uvmcopy: pte should exist");
-    if((*pte & PTE_V) == 0)
-      panic("uvmcopy: page not present");
+  for(i = 0; i < sz; i += PGSIZE){
+    if((pte = walk(old, i, 0)) == 0 || (*pte & PTE_V) == 0)
+      continue;
     pa = PTE2PA(*pte);
     flags = PTE_FLAGS(*pte);
-    if((mem = kalloc()) == 0)
-      goto err;
-    memmove(mem, (char*)pa, PGSIZE);
-    if(mappages(new, i, PGSIZE, (uint64)mem, flags) != 0){
-      kfree(mem);
+    if((flags & PTE_U) && (flags & PTE_W)){
+      flags &= ~PTE_W;
+      flags |= PTE_COW;
+    }
+    krefinc((void*)pa);
+    if(mappages(new, i, PGSIZE, pa, flags) != 0){
+      kfree((void*)pa);
       goto err;
     }
   }
+
+  // Modify the parent's writable pages only after every child mapping
+  // succeeded, so a failed fork leaves the parent unchanged.
+  for(i = 0; i < sz; i += PGSIZE){
+    if((pte = walk(old, i, 0)) == 0 || (*pte & PTE_V) == 0)
+      continue;
+    if((*pte & PTE_U) && (*pte & PTE_W))
+      *pte = (*pte & ~PTE_W) | PTE_COW;
+  }
+  sfence_vma();
   return 0;
 
  err:
@@ -387,22 +391,11 @@ int
 copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len)
 {
   uint64 n, va0, pa0;
-  pte_t *pte;
 
   while(len > 0){
     va0 = PGROUNDDOWN(dstva);
-    if (va0 >= MAXVA)
+    if(vmfault(pagetable, va0, 1) < 0)
       return -1;
-    if((pte = walk(pagetable, va0, 0)) == 0) {
-      // printf("copyout: pte should exist 0x%x %d\n", dstva, len);
-      return -1;
-    }
-
-
-    // forbid copyout over read-only user text pages.
-    if((*pte & PTE_W) == 0)
-      return -1;
-    
     pa0 = walkaddr(pagetable, va0);
     if(pa0 == 0)
       return -1;
@@ -428,6 +421,8 @@ copyin(pagetable_t pagetable, char *dst, uint64 srcva, uint64 len)
   
   while(len > 0){
     va0 = PGROUNDDOWN(srcva);
+    if(vmfault(pagetable, va0, 0) < 0)
+      return -1;
     pa0 = walkaddr(pagetable, va0);
     if(pa0 == 0)
       return -1;
@@ -455,6 +450,8 @@ copyinstr(pagetable_t pagetable, char *dst, uint64 srcva, uint64 max)
 
   while(got_null == 0 && max > 0){
     va0 = PGROUNDDOWN(srcva);
+    if(vmfault(pagetable, va0, 0) < 0)
+      return -1;
     pa0 = walkaddr(pagetable, va0);
     if(pa0 == 0)
       return -1;
@@ -500,5 +497,102 @@ vmprint(pagetable_t pagetable) {
 pte_t*
 pgpte(pagetable_t pagetable, uint64 va) {
   return walk(pagetable, va, 0);
+}
+#endif
+
+
+#ifdef LAB_PGTBL
+int
+lazyalloc(pagetable_t pagetable, uint64 va)
+{
+  struct proc *p = myproc();
+  uint64 va0 = PGROUNDDOWN(va);
+  pte_t *pte;
+  char *mem;
+
+  if(va0 >= MAXVA || va0 >= TRAPFRAME ||
+     va0 < p->heapbase || va0 >= p->sz)
+    return -1;
+
+  pte = walk(pagetable, va0, 0);
+  if(pte != 0 && (*pte & PTE_V))
+    return -1;
+
+  if((mem = kalloc()) == 0)
+    return -1;
+  memset(mem, 0, PGSIZE);
+  if(mappages(pagetable, va0, PGSIZE, (uint64)mem,
+              PTE_R | PTE_W | PTE_U) < 0){
+    kfree(mem);
+    return -1;
+  }
+  sfence_vma();
+  return 0;
+}
+
+int
+cowalloc(pagetable_t pagetable, uint64 va)
+{
+  uint64 va0 = PGROUNDDOWN(va);
+  pte_t *pte = walk(pagetable, va0, 0);
+  uint64 pa;
+  int refs;
+  char *mem;
+  uint flags;
+
+  if(pte == 0 || (*pte & PTE_V) == 0 ||
+     (*pte & PTE_U) == 0 || (*pte & PTE_COW) == 0)
+    return -1;
+
+  pa = PTE2PA(*pte);
+  refs = krefcount((void*)pa);
+  if(refs <= 0)
+    return -1;
+
+  flags = PTE_FLAGS(*pte);
+  flags = (flags | PTE_W) & ~PTE_COW;
+  if(refs == 1){
+    *pte = PA2PTE(pa) | flags;
+    sfence_vma();
+    return 0;
+  }
+
+  if((mem = kalloc()) == 0)
+    return -1;
+  memmove(mem, (char*)pa, PGSIZE);
+  *pte = PA2PTE(mem) | flags;
+  kfree((void*)pa);
+  sfence_vma();
+  return 0;
+}
+
+int
+vmfault(pagetable_t pagetable, uint64 va, int write)
+{
+  uint64 va0 = PGROUNDDOWN(va);
+  pte_t *pte;
+
+  if(va0 >= MAXVA)
+    return -1;
+  pte = walk(pagetable, va0, 0);
+
+  if(pte == 0 || (*pte & PTE_V) == 0){
+    if(lazyalloc(pagetable, va0) < 0)
+      return -1;
+    pte = walk(pagetable, va0, 0);
+  }
+  if(pte == 0 || (*pte & PTE_V) == 0 || (*pte & PTE_U) == 0)
+    return -1;
+  if(write){
+    if(*pte & PTE_COW){
+      if(cowalloc(pagetable, va0) < 0)
+        return -1;
+    } else if((*pte & PTE_W) == 0){
+      return -1;
+    }
+  } else if((*pte & PTE_R) == 0){
+    return -1;
+  }
+  return 0;
 }
 #endif

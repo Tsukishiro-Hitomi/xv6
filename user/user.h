@@ -36,6 +36,9 @@ int recv(uint32, uint32*, uint32*, char *, uint32);
 int ugetpid(void);
 uint64 pgpte(void*);
 void kpgtbl(void);
+int vmquery(void *start, int n, struct vminfo *out);
+void *vmreserve(int n);
+int vmdiscard(void *start, int n);
 #endif
 
 // ulib.c

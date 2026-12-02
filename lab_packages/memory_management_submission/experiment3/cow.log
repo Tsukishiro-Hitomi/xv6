@@ -1,0 +1,6 @@
+$ cowtest2
+child-before flags=275 refs=2
+child-after flags=23 refs=1 value=9
+parent-kept flags=275 refs=1 value=7
+parent-after flags=23 refs=1 value=8
+cow_test: OK

@@ -8,3 +8,9 @@ typedef unsigned int  uint32;
 typedef unsigned long uint64;
 
 typedef uint64 pde_t;
+
+struct vminfo {
+  uint64 va;
+  uint flags;
+  uint refs;
+};

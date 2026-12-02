@@ -66,6 +66,8 @@ void            ramdiskrw(struct buf*);
 // kalloc.c
 void*           kalloc(void);
 void            kfree(void *);
+void            krefinc(void *);
+int             krefcount(void *);
 void            kinit(void);
 
 // log.c
@@ -186,6 +188,11 @@ void            vmprint(pagetable_t);
 #endif
 #ifdef LAB_PGTBL
 pte_t*          pgpte(pagetable_t, uint64);
+uint64          sys_vmquery(void);
+uint64          sys_vmreserve(void);
+uint64          sys_vmdiscard(void);
+int             vmfault(pagetable_t, uint64, int);
+int             cowalloc(pagetable_t, uint64);
 #endif
 
 // plic.c

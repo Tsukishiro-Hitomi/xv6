@@ -1,0 +1,66 @@
+% 编译：xelatex vmquery_report.tex（建议连续运行两遍）
+\documentclass[UTF8,a4paper,10pt,fontset=fandol]{ctexart}
+\usepackage[margin=2cm]{geometry}
+\usepackage{graphicx,booktabs,array,hyperref,listings,xcolor}
+\hypersetup{colorlinks=true,linkcolor=blue!50!black,urlcolor=blue!50!black}
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\lstset{basicstyle=\ttfamily\small,columns=fullflexible,frame=single,
+  breaklines=true,xleftmargin=1em,xrightmargin=1em}
+\author{姓名：赵心瑞\qquad 学号：24307140096}
+
+\begin{document}
+\begin{center}
+{\Large\bfseries 内存管理实验报告：实验1——页表区间审计与 vmquery}\\[0.5em]
+\makeatletter\@author\makeatother
+\end{center}
+
+\section{实验目标}
+实现系统调用 \code{int vmquery(void *start, int n, struct vminfo *out)}，查询当前进程连续 $n$ 个虚拟页的页首地址、权限位和引用数。\code{start} 必须页对齐，$1\le n\le64$，查询区间必须位于 $[0,\mathrm{MAXVA})$。未映射页也必须返回记录。
+
+\section{实现思路}
+在 \code{kernel/types.h} 中定义 \code{struct vminfo}，字段为 \code{va}、\code{flags} 和 \code{refs}。内核通过 \code{walk(pagetable, va, 0)} 查询 PTE，\code{alloc=0} 保证查询不会创建页表。
+
+对于每个页面，\code{va} 填写 \code{start+i*PGSIZE}；PTE 不存在或 \code{PTE_V=0} 时填写 \code{flags=0, refs=0}。已映射页只保留 \code{PTE_V/PTE_R/PTE_W/PTE_X/PTE_U} 位；在实验3中额外保留软件定义的 \code{PTE_COW} 位。实验1中已映射页的引用数按要求返回 1。
+
+参数检查包括页对齐、$n$ 范围和区间溢出。结果使用 \code{copyout} 写回用户数组；输出地址无效或跨入不可访问页面时返回 $-1$。
+
+\section{修改文件及职责}
+\begin{center}
+\begin{tabular}{p{0.30\textwidth}p{0.62\textwidth}}
+\toprule
+文件 & 职责\\
+\midrule
+\code{kernel/types.h} & 定义共享的 \code{struct vminfo}。\\
+\code{kernel/sysproc.c} & 实现参数检查、页表遍历、记录填写和 \code{copyout}。\\
+\code{kernel/defs.h} & 声明系统调用处理函数。\\
+\code{kernel/syscall.h} & 分配 \code{SYS_vmquery=35}。\\
+\code{kernel/syscall.c} & 将系统调用号登记到处理函数表。\\
+\code{user/user.h} & 声明用户态接口。\\
+\code{user/usys.pl} & 生成用户态系统调用桩。\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\section{测试设计与结果}
+测试源码见 \code{vmquery_test.c}，覆盖预留页的未映射状态、首次写入后的映射状态，以及未对齐起点、非法 $n$ 和非法输出地址。
+
+\begin{center}
+\begin{tabular}{p{0.38\textwidth}p{0.50\textwidth}}
+\toprule
+测试项 & 预期结果\\
+\midrule
+预留后查询 & 每页 \code{flags=0, refs=0}\\
+首次写入后查询 & 对应页为 \code{flags=23, refs=1}\\
+\code{start} 未对齐 & 返回 $-1$\\
+\code{n=0} & 返回 $-1$\\
+\code{out=MAXVA} & \code{copyout} 失败并返回 $-1$\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\lstinputlisting{vmquery.log}
+
+\section{结论}
+\code{vmquery} 能够区分未映射页和已映射页，并如实报告页首地址和权限。非法参数不会导致内核崩溃；输出缓冲区通过 \code{copyout} 安全验证。该接口为实验2观察按需分配、实验3观察 COW 状态提供基础。
+
+\end{document}

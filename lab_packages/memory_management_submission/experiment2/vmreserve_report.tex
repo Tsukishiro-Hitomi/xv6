@@ -1,0 +1,59 @@
+% 编译：xelatex vmreserve_report.tex（建议连续运行两遍）
+\documentclass[UTF8,a4paper,10pt,fontset=fandol]{ctexart}
+\usepackage[margin=2cm]{geometry}
+\usepackage{graphicx,booktabs,array,hyperref,listings,xcolor}
+\hypersetup{colorlinks=true,linkcolor=blue!50!black,urlcolor=blue!50!black}
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\lstset{basicstyle=\ttfamily\small,columns=fullflexible,frame=single,
+  breaklines=true,xleftmargin=1em,xrightmargin=1em}
+\author{姓名：赵心瑞\qquad 学号：24307140096}
+
+\begin{document}
+\begin{center}
+{\Large\bfseries 内存管理实验报告：实验2——可回收匿名堆}\\[0.5em]
+\makeatletter\@author\makeatother
+\end{center}
+
+\section{实验目标}
+实现地址预留、首次访问按需分配、主动丢弃和内核拷贝路径。合法堆区间定义为 $[\code{heapbase},\code{sz})$：\code{heapbase} 是堆下界，\code{sz} 是可变的地址上界，不代表已经驻留的物理页数量。
+
+\section{实现思路}
+\subsection{地址预留}
+\code{vmreserve(n)} 检查 $1\le n\le256$，保存调用前的 \code{oldsz}，计算 \code{start=PGROUNDUP(oldsz)}，再将 \code{sz} 增大 $n$ 页。它只扩大合法地址范围，不调用 \code{kalloc}，因此查询结果最初为未映射。
+
+\subsection{缺页分配}
+用户访问合法但无有效 PTE 的堆页时，\code{usertrap} 处理 13 号读缺页或 15 号写缺页。内核使用 \code{r_stval()} 取得错误地址，验证其位于合法堆区间后分配一个物理页、清零并建立 \code{R/W/U} 映射。非法地址、已有映射但权限不足的访问仍然终止进程。
+
+\subsection{丢弃与生命周期}
+\code{vmdiscard(start,n)} 先检查整个区间，再检查所有已映射页的 \code{U/W} 权限；整段合法后才解除映射并释放物理页。未映射页和重复丢弃均允许，\code{sz} 不改变。\code{uvmunmap} 和 \code{uvmcopy} 被修改为容忍稀疏地址空间；\code{fork} 保留未映射页，缩堆、\code{exec} 和退出能够清理稀疏页。
+
+\subsection{内核拷贝}
+\code{copyin}、\code{copyinstr} 和 \code{copyout} 在逐页处理缓冲区时调用统一的页故障检查，因此可以分配合法的未映射堆页，也能正确处理跨页缓冲区。输出到只读代码页仍然失败。
+
+\section{修改文件及职责}
+\begin{center}
+\begin{tabular}{p{0.32\textwidth}p{0.60\textwidth}}
+\toprule
+文件 & 职责\\
+\midrule
+\code{kernel/proc.h/c} & 增加和维护 \code{heapbase}，限制缩堆，处理 fork/exec/退出。\\
+\code{kernel/sysproc.c} & 实现 \code{vmreserve} 和 \code{vmdiscard}。\\
+\code{kernel/trap.c} & 处理合法堆页的读写缺页。\\
+\code{kernel/vm.c} & 实现懒分配、稀疏地址空间复制、逐页内核拷贝和容忍未映射的解除映射。\\
+\code{kernel/syscall.*} & 注册两个系统调用。\\
+\code{user/user.h/usys.pl} & 提供用户态接口。\\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\section{测试结果与分析}
+测试源码见 \code{vmreserve_vmdiscard_test.c}。测试覆盖预留后的零驻留页、首次访问、丢弃后重新得到零页和跨页 \code{copyout}。
+
+\lstinputlisting{vmreserve.log}
+
+输出说明：\code{before flags=0,0} 表明预留不立即分配；首次访问后对应页变为 \code{flags=23}；丢弃后查询恢复为未映射，再次读取得到零；跨页输出得到 \code{abcd}，证明内核按页重新检查并处理缓冲区。
+
+\section{结论}
+实验实现了“地址先预留、物理页后分配、页面可主动丢弃”的匿名堆，并保持了普通 \code{sbrk} 的立即分配行为。进程生命周期和内核访问路径都能容忍合法堆中的未映射页。
+
+\end{document}

@@ -146,6 +146,9 @@ static uint64 (*syscalls[])(void) = {
 #ifdef LAB_PGTBL
 [SYS_pgpte] sys_pgpte,
 [SYS_kpgtbl] sys_kpgtbl,
+[SYS_vmquery] sys_vmquery,
+[SYS_vmreserve] sys_vmreserve,
+[SYS_vmdiscard] sys_vmdiscard,
 #endif
 };
 

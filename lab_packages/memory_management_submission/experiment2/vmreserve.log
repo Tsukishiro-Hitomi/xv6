@@ -1,0 +1,7 @@
+$ vmrtest
+before flags=0,0
+first-read=7
+mapped flags=23,0
+discard flags=0,0
+ reread=0
+cross=abcd

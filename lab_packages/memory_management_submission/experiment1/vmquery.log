@@ -1,0 +1,10 @@
+$ vmqtest
+reserved
+  va=0x4000 flags=0 refs=0
+  va=0x5000 flags=0 refs=0
+after-first-write
+  va=0x4000 flags=23 refs=1
+  va=0x5000 flags=0 refs=0
+bad-align=-1
+bad-n=-1
+bad-out=-1

@@ -42,3 +42,6 @@ entry("send");
 entry("recv");
 entry("pgpte");
 entry("kpgtbl");
+entry("vmquery");
+entry("vmreserve");
+entry("vmdiscard");

@@ -1,0 +1,20 @@
+内存管理实验提交包文件清单
+
+experiment1/
+  vmquery_report.pdf / vmquery_report.tex
+  vmquery_test.c / vmquery.log
+  source/                 实验1独立源码快照
+
+experiment2/
+  vmreserve_report.pdf / vmreserve_report.tex
+  vmreserve_vmdiscard_test.c / vmreserve.log
+  source/                 实验2独立源码快照
+
+experiment3/
+  cow_report.pdf / cow_report.tex
+  cow_test.c / cow.log
+  source/                 实验3独立源码快照
+
+source/
+  当前完整源码快照
+  memory_management.patch 当前工作树相对于提交基线的补丁
