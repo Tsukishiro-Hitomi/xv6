@@ -243,7 +243,7 @@ bad:
 }
 
 static struct inode*
-create(char *path, short type, short major, short minor)
+create(char *path, short type, short major, short minor, char *target)
 {
   struct inode *ip, *dp;
   char name[DIRSIZ];
@@ -256,7 +256,8 @@ create(char *path, short type, short major, short minor)
   if((ip = dirlookup(dp, name, 0)) != 0){
     iunlockput(dp);
     ilock(ip);
-    if(type == T_FILE && (ip->type == T_FILE || ip->type == T_DEVICE))
+    if(type == T_FILE && (ip->type == T_FILE || ip->type == T_DEVICE ||
+                          ip->type == T_SYMLINK))
       return ip;
     iunlockput(ip);
     return 0;
@@ -276,6 +277,14 @@ create(char *path, short type, short major, short minor)
   if(type == T_DIR){  // Create . and .. entries.
     // No ip->nlink++ for ".": avoid cyclic ref count.
     if(dirlink(ip, ".", ip->inum) < 0 || dirlink(ip, "..", dp->inum) < 0)
+      goto fail;
+  }
+
+  // Initialize the link before publishing its name. A failed write then
+  // uses the same inode cleanup as a failed directory insertion.
+  if(type == T_SYMLINK){
+    int len = strlen(target);
+    if(writei(ip, 0, (uint64)target, 0, len) != len)
       goto fail;
   }
 
@@ -302,37 +311,90 @@ create(char *path, short type, short major, short minor)
 }
 
 uint64
+sys_symlink(void)
+{
+  char target[MAXPATH], path[MAXPATH];
+  struct inode *ip;
+
+  if(argstr(0, target, MAXPATH) <= 0 || argstr(1, path, MAXPATH) <= 0)
+    return -1;
+
+  begin_op();
+  ip = create(path, T_SYMLINK, 0, 0, target);
+  if(ip)
+    iunlockput(ip);
+  end_op();
+  return ip ? 0 : -1;
+}
+
+// Replace the final path component with the target of the locked link.
+// Relative targets start in the directory containing this link.
+static int
+linkpath(struct inode *ip, char *path)
+{
+  char target[MAXPATH];
+  int len = ip->size;
+  if(len <= 0 || len >= MAXPATH ||
+     readi(ip, 0, (uint64)target, 0, len) != len)
+    return -1;
+  target[len] = 0;
+  if(strlen(target) != len)
+    return -1;
+
+  int prefix = 0;
+  if(target[0] != '/'){
+    prefix = strlen(path);
+    while(prefix > 0 && path[prefix-1] == '/')
+      prefix--;
+    while(prefix > 0 && path[prefix-1] != '/')
+      prefix--;
+  }
+  if(prefix + len >= MAXPATH)
+    return -1;
+  memmove(path + prefix, target, len + 1);
+  return 0;
+}
+
+#define MAXSYMLINKS 10
+
+uint64
 sys_open(void)
 {
   char path[MAXPATH];
   int fd, omode;
   struct file *f;
   struct inode *ip;
-  int n;
 
   argint(1, &omode);
-  if((n = argstr(0, path, MAXPATH)) < 0)
+  if(argstr(0, path, MAXPATH) < 0)
     return -1;
 
   begin_op();
 
-  if(omode & O_CREATE){
-    ip = create(path, T_FILE, 0, 0);
+  for(int depth = 0; ; depth++){
+    if(omode & O_CREATE)
+      ip = create(path, T_FILE, 0, 0, 0);
+    else if((ip = namei(path)) != 0)
+      ilock(ip);
     if(ip == 0){
       end_op();
       return -1;
     }
-  } else {
-    if((ip = namei(path)) == 0){
-      end_op();
-      return -1;
-    }
-    ilock(ip);
-    if(ip->type == T_DIR && omode != O_RDONLY){
+    if(ip->type != T_SYMLINK || (omode & O_NOFOLLOW))
+      break;
+    if(depth >= MAXSYMLINKS || linkpath(ip, path) < 0){
       iunlockput(ip);
       end_op();
       return -1;
     }
+    // The next lookup might return this very inode.
+    iunlockput(ip);
+  }
+
+  if(ip->type == T_DIR && (omode & ~O_NOFOLLOW) != O_RDONLY){
+    iunlockput(ip);
+    end_op();
+    return -1;
   }
 
   if(ip->type == T_DEVICE && (ip->major < 0 || ip->major >= NDEV)){
@@ -377,7 +439,7 @@ sys_mkdir(void)
   struct inode *ip;
 
   begin_op();
-  if(argstr(0, path, MAXPATH) < 0 || (ip = create(path, T_DIR, 0, 0)) == 0){
+  if(argstr(0, path, MAXPATH) < 0 || (ip = create(path, T_DIR, 0, 0, 0)) == 0){
     end_op();
     return -1;
   }
@@ -397,7 +459,7 @@ sys_mknod(void)
   argint(1, &major);
   argint(2, &minor);
   if((argstr(0, path, MAXPATH)) < 0 ||
-     (ip = create(path, T_DEVICE, major, minor)) == 0){
+     (ip = create(path, T_DEVICE, major, minor, 0)) == 0){
     end_op();
     return -1;
   }
