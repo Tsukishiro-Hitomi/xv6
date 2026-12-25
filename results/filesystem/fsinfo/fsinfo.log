@@ -1,0 +1,24 @@
+
+xv6 kernel is booting
+
+hart 1 starting
+hart 2 starting
+init: starting sh
+$ fsinfo
+Total data blocks: 1954
+Free data blocks: 1171
+Total usable inodes: 199
+Free inodes: 179
+$ echo hello > fstest
+$ fsinfo
+Total data blocks: 1954
+Free data blocks: 1170
+Total usable inodes: 199
+Free inodes: 178
+$ rm fstest
+$ fsinfo
+Total data blocks: 1954
+Free data blocks: 1171
+Total usable inodes: 199
+Free inodes: 179
+$ 
