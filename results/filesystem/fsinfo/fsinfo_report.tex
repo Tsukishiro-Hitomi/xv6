@@ -26,10 +26,10 @@
 \begin{document}
 \color{ink}
 \heading{文件系统资源统计与验证}
-在 xv6 中实现 \code{int fsinfo(struct fsinfo *info)}，查询根文件系统的数据块和 inode 使用情况。通过创建、写入和删除同一个文件，验证资源分配与回收是否符合预期。
+本实验通过 \code{fsinfo()} 查询 xv6 根文件系统的容量与空闲资源。在同一镜像上依次测量文件创建前、写入后和删除后的数据块与 inode 数量，检验分配与回收过程。
 
 \topic{01}{系统调用的实现}
-\code{kernel/fsinfo.h} 定义了内核和用户程序共用的 \code{struct fsinfo}。用户程序提供结果缓冲区，内核统计四项指标，并将结果一次写回。调用成功返回 0，写回失败返回 $-1$。
+用户程序调用 \code{int fsinfo(struct fsinfo *info)}，通过指针接收统计结果。内核与用户程序共用 \code{kernel/fsinfo.h} 中的结构体。内核完成统计后一次写回四个字段，成功返回 0，写回失败返回 $-1$。
 
 {\small
 \begin{tabularx}{\linewidth}{@{}p{61mm}Y@{}}
@@ -37,10 +37,10 @@
 \textbf{主要文件} & \textbf{处理过程}\\
 \midrule
 \code{user/user.h}、\code{user/usys.pl} & 声明接口并生成调用入口。入口把调用号放入 \code{a7}，执行 \code{ecall} 进入内核。\\
-\code{kernel/syscall.h}、\code{kernel/syscall.c} & 定义 \code{SYS_fsinfo} 为 22，在分发表注册处理函数。\\
+\code{kernel/syscall.h}、\code{kernel/syscall.c} & 将系统调用号 22 映射到 \code{sys_fsinfo()}。\\
 \code{kernel/sysfile.c} & \code{sys_fsinfo()} 用 \code{argaddr()} 取得用户地址，调用统计函数，再用 \code{copyout()} 写回结果。\\
-\code{kernel/defs.h}、\code{kernel/fs.c} & 声明并实现 \code{getfsinfo()}，读取超级块、分配位图和磁盘 inode 表。\\
-\code{user/fsinfo.c}、\code{Makefile} & 将测试程序加入 \code{UPROGS}。程序打印四项结果，检查空闲数是否超过总数。\\
+\code{kernel/defs.h}、\code{kernel/fs.c} & 声明并实现 \code{getfsinfo()}，依据超级块中的区域边界扫描位图和磁盘 inode 表。\\
+\code{user/fsinfo.c}、\code{Makefile} & 将 \code{fsinfo} 编入镜像，输出四项指标并核对取值范围。\\
 \bottomrule
 \end{tabularx}\par}
 
@@ -51,12 +51,12 @@
 \textbf{指标} & \textbf{结构体字段} & \textbf{统计依据}\\
 \midrule
 数据块总数 & \code{total_blocks} & 直接读取超级块的 \code{sb.nblocks}。\\
-空闲数据块数 & \code{free_blocks} & 用 \code{BBLOCK} 定位位图，从 \code{sb.size - sb.nblocks} 到 \code{sb.size - 1} 逐位统计 0，排除元数据区和末尾填充位。\\
+空闲数据块数 & \code{free_blocks} & 用 \code{BBLOCK} 定位位图，在块号区间 $[\code{sb.size}-\code{sb.nblocks},\,\code{sb.size})$ 内统计值为 0 的位。\\
 可分配 inode 总数 & \code{total_inodes} & 0 号 inode 保留，故总数为 \code{sb.ninodes - 1}。\\
 空闲 inode 数 & \code{free_inodes} & 用 \code{IBLOCK} 定位磁盘 inode 表，检查编号 1 至 \code{sb.ninodes - 1} 的记录，统计 \code{type == 0} 的项。\\
 \bottomrule
 \end{tabularx}\par}
-扫描时用 \code{bread()} 取得缓冲块，检查完该块内的有效记录后立即调用 \code{brelse()}。每次只持有一个块的锁，因此并发写入时，统计值可能来自不同的时刻。
+每个位图块和 inode 表块只读取一次。\code{bread()} 取得缓冲块后，内核依次检查其中的有效记录，再用 \code{brelse()} 释放该块。实验在每次文件操作结束后单独执行查询。
 
 \topic{03}{基础功能验证}
 \begin{minipage}[c]{.455\linewidth}
@@ -64,26 +64,26 @@
 \captext{图 1\quad 启动后首次执行 \code{fsinfo}}
 \end{minipage}\hfill
 \begin{minipage}[c]{.506\linewidth}
-执行 \code{make qemu} 启动 xv6，随后在 shell 中运行 \code{fsinfo}。图 1 显示全部四项指标。
+使用 \code{make qemu} 启动 xv6，执行 \code{fsinfo} 获取初始值（图 1）。
 
-本次镜像共 2000 块，启动块、超级块、日志区、inode 区和位图依次占 1、1、30、13 和 1 块。扣除这 46 块后，数据块总数为 1954。200 个 inode 槽位扣除 0 号后可分配 199 个。两项总数均与输出一致。
+镜像共 2000 块。启动块、超级块、日志、inode 表和位图分别占 1、1、30、13 和 1 块，数据区占 $2000-46=1954$ 块。200 个 inode 槽位中保留 0 号，可分配 199 个。两项总数与图 1 一致。
 \end{minipage}
 
 \newpage
 \heading{创建与删除文件前后的资源变化}
-在同一次 QEMU 会话中，先创建并写入 \code{fstest}，再将其删除。每步操作后都执行 \code{fsinfo}。
+以图 1 为基准，在同一次 QEMU 会话中创建文件 \code{fstest} 并写入一行文字，随后删除该文件。每次操作后重新执行 \code{fsinfo}，并从宿主机读取 \code{fs.img} 中的位图和 inode 表进行核对。
 
 \topic{04}{分阶段测试}
 \begin{minipage}[t]{.475\linewidth}
 \textbf{创建并写入}\quad \code{echo hello > fstest}\par\vspace{1.5mm}
 \includegraphics[width=\linewidth]{02-created.png}
-\captext{图 2\quad 写入后再次查询}
-空闲数据块减至 1170，空闲 inode 减至 178。两项总数保持不变。
+\captext{图 2\quad 创建文件并写入 6 字节后的统计结果}
+空闲数据块由 1171 减至 1170，空闲 inode 由 179 减至 178。
 \end{minipage}\hfill
 \begin{minipage}[t]{.475\linewidth}
 \textbf{删除文件}\quad \code{rm fstest}\par\vspace{1.5mm}
 \includegraphics[width=\linewidth]{03-deleted.png}
-\captext{图 3\quad 删除后第三次查询}
+\captext{图 3\quad 删除文件后两项空闲数恢复初值}
 \end{minipage}
 
 \topic{05}{三次测量结果}
@@ -98,12 +98,12 @@
 \end{tabular*}
 
 \topic{06}{结果分析与结论}
-\textbf{分配。} 新文件占用一个 inode。\code{hello} 和换行符共 6 字节，一个 1024 字节的数据块即可容纳。根目录已有空闲目录项，无需额外分配目录块。因此空闲数据块和空闲 inode 各减少 1。
+\textbf{资源分配}\quad 新文件占用一个 inode。\code{echo} 写入的 \code{hello} 和换行符共 6 字节，只占一个 1024 字节的数据块。根目录复用已有的空闲目录项，因此两项空闲数各减少 1。
 
-\textbf{回收。} 文件已关闭，且没有其他硬链接。删除最后一个目录项后，\code{iput()} 调用 \code{itrunc()} 释放数据块，并将 inode 的类型清零。两项空闲数恢复到 1171 和 179，符合预期。
+\textbf{资源回收}\quad 删除时文件已经关闭。移除唯一的目录项后，\code{iput()} 在释放最后一个引用时调用 \code{itrunc()} 归还数据块，并将 inode 的类型清零。两项空闲数均恢复初值。
 
-\textbf{结论。} 三次查询中两项总数保持不变，四项指标均与直接读取 \code{fs.img} 得到的统计值一致。
+\textbf{结论}\quad 三次测量中资源总量不变，空闲量随文件的创建和删除相应变化。各阶段的四项指标均与镜像核对结果一致。
 
 \vfill
-{\small\color{muted}测试版本\quad \code{fsinfo-lab} / \code{74a718c}\hfill 原始运行日志\quad \code{fsinfo.log}}
+{\small\color{muted}测试版本\quad \code{fsinfo-lab} / \code{74a718c}\hfill 运行日志\quad \code{logs/fsinfo.log}}
 \end{document}
