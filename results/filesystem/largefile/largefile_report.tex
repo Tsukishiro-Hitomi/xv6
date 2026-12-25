@@ -1,0 +1,150 @@
+% 从本文件所在目录执行两次 xelatex largefile_report.tex
+\documentclass[UTF8,a4paper,11pt,fontset=fandol]{ctexart}
+\usepackage[left=20mm,right=20mm,top=23mm,bottom=21mm,headheight=16pt,headsep=6mm,footskip=11mm]{geometry}
+\usepackage{graphicx,booktabs,tabularx,array,fancyhdr,xcolor,hyperref}
+\definecolor{ink}{HTML}{172D40}
+\definecolor{accent}{HTML}{006961}
+\definecolor{muted}{HTML}{485E6C}
+\definecolor{edge}{HTML}{ABC4C6}
+\hypersetup{pdftitle={实验四 文件系统 第三题 二级间接索引的实现},pdfauthor={赵心瑞},hidelinks}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{1.2mm}
+\setlength{\tabcolsep}{4pt}
+\renewcommand{\arraystretch}{1.22}
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small\color{muted}\sffamily 操作系统实验\quad / \quad 实验四\quad 文件系统}
+\fancyhead[R]{\small\color{accent}\sffamily 第三题\quad \texttt{bigcheck}}
+\fancyfoot[L]{\small\color{muted}赵心瑞\quad 24307140096}
+\fancyfoot[R]{\small\color{muted}\texttt{xv6-riscv}\quad / \quad \thepage}
+\renewcommand{\headrule}{\color{edge}\hrule height 0.5pt}
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\newcommand{\topic}[2]{\par\addvspace{3.2mm}{\large\sffamily\bfseries\color{accent}#1\quad #2}\par\nobreak}
+\newcommand{\heading}[1]{{\LARGE\sffamily\bfseries #1}\par}
+\newcommand{\captext}[1]{\par{\small\color{muted}#1}\par}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\begin{document}
+\color{ink}
+\heading{二级间接索引的实现与验证}
+本实验把 xv6 单个文件的寻址上限从 268 个数据块提高到 65\,803 个。磁盘 inode 仍占 64 字节，13 个地址槽中保留 11 个直接地址，另外两个分别存放一级和二级索引块的地址。
+
+\topic{01}{地址布局与容量}
+每个磁盘块为 1024 字节，一个块号占 4 字节。因此，一级索引块能记录 256 个数据块地址。二级索引块可以指向 256 个一级索引块，最多再寻址 $256^2=65\,536$ 个数据块。
+
+\begin{tabularx}{\linewidth}{@{}llYr@{}}
+\toprule
+\textbf{inode 地址槽} & \textbf{逻辑块号（从 0 开始）} & \textbf{访问路径} & \textbf{数据块容量}\\
+\midrule
+\code{addrs[0..10]} & 0 至 10 & 直接访问数据块 & 11\\
+\code{addrs[11]} & 11 至 266 & 一级索引块到数据块 & 256\\
+\code{addrs[12]} & 267 至 65\,802 & 经二级、一级索引块到数据块 & 65\,536\\
+\bottomrule
+\end{tabularx}
+
+最大文件长度为 $(11+256+256^2)\times1024=67\,382\,272$ 字节。索引块另占磁盘空间。写满时还需要 1 个独立的一级索引块、1 个二级索引块和它下面的 256 个一级索引块。
+
+\topic{02}{主要文件与改动}
+{\small
+\begin{tabularx}{\linewidth}{@{}p{48mm}Y@{}}
+\toprule
+\textbf{文件} & \textbf{实现内容}\\
+\midrule
+\code{kernel/fs.h}、\code{kernel/file.h} & 更新 \code{NDIRECT}、\code{NDINDIRECT} 和 \code{MAXFILE}。磁盘和内存 inode 的地址数组均为 \code{addrs[NDIRECT+2]}。\\
+\code{kernel/param.h} & 将 \code{FSSIZE} 设为 70\,000 块。一次大文件删除可能涉及 9 个位图块及目录和 inode，故将 \code{MAXOPBLOCKS} 调整为 13。\\
+\code{kernel/fs.c} & \code{bmap()} 和 \code{indirect()} 按需分配并查找磁盘块。删除或截断文件时，\code{itrunc()} 和 \code{freeindirect()} 回收整棵索引树。\\
+\code{mkfs/mkfs.c} & \code{iappend()} 采用相同的索引结构，\code{balloc()} 为初始文件占用的所有块设置位图，支持跨越多个位图块。\\
+\code{Makefile}、\code{user/bigcheck.c} & 将测试程序加入 \code{UPROGS}，通过命令行指定测试块数。\\
+\bottomrule
+\end{tabularx}\par}
+
+\topic{03}{逻辑块号如何映射到磁盘}
+\code{bmap()} 先根据逻辑块号 $b$ 选择 inode 地址槽。直接索引使用第 $b$ 个槽。一级间接索引使用第 11 号槽，在索引块中查找第 $b-11$ 项。进入二级间接区后，先减去前 267 个数据块，再计算两层下标。
+\[
+ r=b-267,\qquad \mathrm{outer}=\lfloor r/256\rfloor,\qquad
+ \mathrm{inner}=r\bmod 256
+\]
+例如，第 524 个数据块的逻辑块号是 523。此时 $r=256$，外层下标为 1，内层下标为 0。首次写到这里时，需要在二级索引块下新增一个一级索引块。
+
+当地址槽或索引项为 0 时，内核调用 \code{balloc()} 分配新块。修改索引块后用 \code{log_write()} 记录更新，每次 \code{bread()} 取得的缓冲块都用 \code{brelse()} 释放。分配失败时返回 0，由写入路径处理失败。
+
+\newpage
+\heading{三种索引路径的读写测试}
+在 \code{source/} 下运行 \code{make qemu}。进入 xv6 后执行 \code{bigcheck N}，其中 $N$ 是文件的数据块个数。以下三张截图记录了同一次运行的六组测试，覆盖课件正文、示例截图和二级索引起点。
+
+\topic{04}{直接索引}
+\begin{minipage}[c]{.39\linewidth}
+\includegraphics[width=\linewidth]{01-direct.png}
+\captext{图 1\quad 11 个直接地址全部用满}
+\end{minipage}\hfill
+\begin{minipage}[c]{.57\linewidth}
+\textbf{11 块。} 文件恰好占满 \code{addrs[0..10]}，无需索引块。重开后，程序依次读出并校验全部 11 块，确认读到文件末尾，再删除测试文件。
+\end{minipage}
+
+\topic{05}{一级间接索引}
+\begin{minipage}[c]{.39\linewidth}
+\includegraphics[width=\linewidth]{02-single.png}
+\captext{图 2\quad 从第 12 块到第 267 块}
+\end{minipage}\hfill
+\begin{minipage}[c]{.57\linewidth}
+\textbf{12 块。} 第 12 个数据块首次使用一级索引，新分配的索引块记录第一个间接地址。
+
+\textbf{15 块。} 前 11 个数据块直接寻址，其余 4 个数据块共用一个索引块。
+
+\textbf{267 块。} 一级索引的 256 个地址全部用满。三次读写均通过，尚未使用二级索引。
+\end{minipage}
+
+\topic{06}{二级间接索引}
+\begin{minipage}[c]{.39\linewidth}
+\includegraphics[width=\linewidth]{03-double.png}
+\captext{图 3\quad 二级索引起点及 3940 块大文件}
+\end{minipage}\hfill
+\begin{minipage}[c]{.57\linewidth}
+\textbf{268 块。} 第 268 个数据块首次经过二级索引，内外两层下标均为 0。与 267 块相比，需要多分配 1 个数据块和 2 个索引块。
+
+\textbf{3940 块。} 前 267 块用完直接地址和一级索引。剩余 3673 块由二级索引下的 15 个一级索引块管理，最后一个一级索引块使用了 89 项。
+
+两次测试都通过完整内容校验。连续跨越多组一级索引块后，重开文件仍能读回每一块的原始数据。
+\end{minipage}
+
+\vfill
+{\small\color{muted}测试环境\quad QEMU 单核，启用指令计数\hfill 日志\quad \code{logs/bigcheck.log}}
+
+\newpage
+\heading{删除后的空间回收与边界检查}
+目录项消失只能说明原路径已无法打开。为了检查数据块和索引块是否真正释放，本实验还在宿主机读取 \code{fs.img}，核对分配位图以及正在使用的磁盘 inode 编号。
+
+\topic{07}{从数据块向上释放}
+文件的最后一个链接和引用都消失后，\code{iput()} 调用 \code{itrunc()}。以 \code{O_TRUNC} 打开普通文件时也会调用此函数。内核先释放各个直接块，再分别回收一级和二级索引。
+
+\textbf{一级索引。} \code{freeindirect()} 遍历索引项，释放每个非零地址对应的数据块。遍历结束后，释放缓冲区并归还一级索引块。
+
+\textbf{二级索引。} \code{itrunc()} 对外层每个非零项调用 \code{freeindirect()}，下层全部回收后再归还二级索引块。内核清零 inode 中已释放的地址和文件长度，并调用 \code{iupdate()} 保存。
+
+\topic{08}{验证方法与实测结果}
+\code{bigcheck} 按逻辑块号和块内偏移生成测试数据，每块写入 256 个 32 位整数。关闭并重开后，程序核对文件大小，逐块比较全部字节，检查文件末尾，最后删除文件并确认原路径已失效。
+
+\code{tests/check_largefile.py} 使用 \code{bigcheck N pause}，让程序在校验完成后暂停。脚本在创建前、删除前和删除后分别读取镜像。它检查新增块数和 inode 数，并比较创建前与删除后的状态。
+
+\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}rrrl l@{}}
+\toprule
+\textbf{数据块数} & \textbf{索引块数} & \textbf{实测新增块数} & \textbf{测试位置} & \textbf{删除后状态}\\
+\midrule
+11 & 0 & 11 & 直接索引用满 & 恢复初值\\
+12 & 1 & 13 & 一级索引起点 & 恢复初值\\
+15 & 1 & 16 & 一级索引内部 & 恢复初值\\
+267 & 1 & 268 & 一级索引用满 & 恢复初值\\
+268 & 3 & 271 & 二级索引起点 & 恢复初值\\
+523 & 3 & 526 & 二级索引下第一个一级块用满 & 恢复初值\\
+524 & 4 & 528 & 切换到第二个一级块 & 恢复初值\\
+3940 & 17 & 3957 & 跨越多个一级索引块 & 恢复初值\\
+\bottomrule
+\end{tabular*}
+\captext{表中索引块数由地址布局推算，并通过位图新增块数减去数据块数核对。原始记录见 \code{logs/allocation.log}。}
+
+\topic{09}{结论}
+八组测试均新增一个 inode。每次删除后，数据区中已分配块的编号集合、已使用 inode 的编号集合都与创建前完全相同。3940 块文件使用的 17 个索引块包括独立的一级索引块、二级索引块及其下的 15 个一级索引块，均已随文件删除而释放。
+
+在独立镜像上运行 \code{usertests writebig}，写满 65\,803 个数据块后，重新打开并逐块检查编号，测试通过。宿主机读取位图，确认删除后已分配块数从 66\,870 恢复到 809，回收的 66\,061 块恰好包括全部数据块和 258 个索引块。回归测试记录见 \code{logs/usertests.log}。
+\vfill
+{\small\color{muted}实验分支\quad \code{largefile-lab}\hfill 源码版本\quad \code{862ea69}}
+\end{document}

@@ -1,0 +1,17 @@
+
+xv6 kernel is booting
+
+init: starting sh
+$ usertests writebig
+usertests starting
+test writebig: OK
+ALL TESTS PASSED
+$ usertests truncate1
+usertests starting
+test truncate1: OK
+ALL TESTS PASSED
+$ usertests bigfile
+usertests starting
+test bigfile: OK
+ALL TESTS PASSED
+$ 
