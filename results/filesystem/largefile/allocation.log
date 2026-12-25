@@ -1,0 +1,8 @@
+PASS  data=11  index=0  allocated=11  bitmap and inode usage restored
+PASS  data=12  index=1  allocated=13  bitmap and inode usage restored
+PASS  data=15  index=1  allocated=16  bitmap and inode usage restored
+PASS  data=267  index=1  allocated=268  bitmap and inode usage restored
+PASS  data=268  index=3  allocated=271  bitmap and inode usage restored
+PASS  data=523  index=3  allocated=526  bitmap and inode usage restored
+PASS  data=524  index=4  allocated=528  bitmap and inode usage restored
+PASS  data=3940  index=17  allocated=3957  bitmap and inode usage restored
