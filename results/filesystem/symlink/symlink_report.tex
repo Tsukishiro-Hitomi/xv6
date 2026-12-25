@@ -1,0 +1,106 @@
+% 从本文件所在目录执行两次 xelatex symlink_report.tex
+\documentclass[UTF8,a4paper,11pt,fontset=fandol]{ctexart}
+\usepackage[left=20mm,right=20mm,top=23mm,bottom=21mm,headheight=16pt,headsep=6mm,footskip=11mm]{geometry}
+\usepackage{graphicx,booktabs,tabularx,array,fancyhdr,xcolor,hyperref}
+\definecolor{ink}{HTML}{172D40}
+\definecolor{accent}{HTML}{006961}
+\definecolor{muted}{HTML}{485E6C}
+\definecolor{edge}{HTML}{ABC4C6}
+\hypersetup{pdftitle={实验四 文件系统 第二题 符号链接的实现},pdfauthor={赵心瑞},hidelinks}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{1.2mm}
+\setlength{\tabcolsep}{4pt}
+\renewcommand{\arraystretch}{1.22}
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small\color{muted}\sffamily 操作系统实验\quad / \quad 实验四\quad 文件系统}
+\fancyhead[R]{\small\color{accent}\sffamily 第二题\quad \texttt{symlink}}
+\fancyfoot[L]{\small\color{muted}赵心瑞\quad 24307140096}
+\fancyfoot[R]{\small\color{muted}\texttt{xv6-riscv}\quad / \quad \thepage}
+\renewcommand{\headrule}{\color{edge}\hrule height 0.5pt}
+\newcommand{\code}[1]{\texttt{\detokenize{#1}}}
+\newcommand{\topic}[2]{\par\addvspace{3.2mm}{\large\sffamily\bfseries\color{accent}#1\quad #2}\par\nobreak}
+\newcommand{\heading}[1]{{\LARGE\sffamily\bfseries #1}\par}
+\newcommand{\captext}[1]{\par{\small\color{muted}#1}\par}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+\begin{document}
+\color{ink}
+\heading{符号链接的创建与路径解析}
+本实验为 xv6 增加 \code{symlink(target, path)} 系统调用，在 \code{path} 处创建一个指向目标路径 \code{target} 的符号链接。打开链接时，调用者既可以访问最终目标，也可以用 \code{O_NOFOLLOW} 直接读取链接本身。
+
+\topic{01}{链接保存了什么}
+硬链接为同一个 inode 增加目录项。符号链接拥有独立的 inode，内容是目标路径。以测试中的两个文件为例，\code{b.txt} 保存字符串 \code{a.txt}，而 \code{a.txt} 保存数据 \code{hello}。即使创建链接时还没有 \code{a.txt}，内核也能保存这条路径。
+
+\begin{tabularx}{\linewidth}{@{}Yll@{}}
+\toprule
+\textbf{调用方式} & \textbf{打开的对象} & \textbf{读到的内容}\\
+\midrule
+\code{open("b.txt", O_RDONLY)} & \code{a.txt} 的普通文件 inode & \code{hello}\\
+\code{open("b.txt", O_NOFOLLOW)} & \code{b.txt} 的符号链接 inode & \code{a.txt}\\
+\bottomrule
+\end{tabularx}
+
+\topic{02}{系统调用与主要文件}
+{\small
+\begin{tabularx}{\linewidth}{@{}p{63mm}Y@{}}
+\toprule
+\textbf{文件} & \textbf{改动及作用}\\
+\midrule
+\code{kernel/stat.h}、\code{kernel/fcntl.h} & 定义文件类型 \code{T_SYMLINK}（4）及打开标志 \code{O_NOFOLLOW}（\code{0x800}）。\\
+\code{user/user.h}、\code{user/usys.pl} & 声明 \code{int symlink(char *, char *)}，生成用户态系统调用入口。\\
+\code{kernel/syscall.h}、\code{kernel/syscall.c} & 在原版 xv6 上分配调用号 22，将其映射到 \code{sys_symlink()}。\\
+\code{kernel/sysfile.c} & 由 \code{sys_symlink()} 和 \code{create()} 创建链接，\code{sys_open()} 和 \code{linkpath()} 负责解析目标。\\
+\code{user/symlinkcheck.c}、\code{Makefile} & 实现六项测试，将 \code{$U/_symlinkcheck} 加入 \code{UPROGS} 并打包到镜像中。\\
+\bottomrule
+\end{tabularx}\par}
+
+\topic{03}{创建链接与失败回收}
+\code{sys_symlink()} 通过 \code{argstr()} 取得两个路径，拒绝空路径或超过缓冲区长度的参数。它在日志事务中调用 \code{create()} 分配类型为 \code{T_SYMLINK} 的 inode，无需查找目标文件。
+
+\code{create()} 先调用 \code{writei()} 写入目标路径的有效字节，再调用 \code{dirlink()} 插入目录项。若写入不完整或目录项插入失败，内核把新 inode 的链接计数清零并释放引用，回收已分配的空间。创建成功返回 0，失败返回 $-1$。
+
+\topic{04}{打开链接与防止循环}
+\textbf{选择对象。} \code{sys_open()} 检查路径最后一个分量的 inode。普通文件或指定了 \code{O_NOFOLLOW} 的链接可以直接打开。其余符号链接进入跟随循环。
+
+\textbf{逐级解析。} \code{linkpath()} 用 \code{readi()} 读取目标，检查长度并补上字符串结束符。绝对路径从根目录开始，相对路径从链接所在目录开始。再次查找前用 \code{iunlockput()} 释放当前 inode，避免自链接重复获取同一把锁。
+
+\textbf{终止条件。} 本实现最多跟随 10 层链接。继续跟随会超限时，或只读打开时目标不存在，内核结束事务并返回 $-1$。解析逻辑限定在 \code{open()}，删除链接时 \code{unlink()} 仍直接操作该目录项。
+
+\newpage
+\heading{六项功能测试与运行结果}
+在 \code{source/} 目录执行 \code{make qemu}，进入 xv6 shell 后执行 \code{symlinkcheck}。程序在新建的 \code{symlinktest} 目录内运行，每项检查通过后才打印 \code{ok}。下列两张截图来自同一次运行。
+
+\topic{05}{基础功能验证}
+\begin{minipage}[c]{.468\linewidth}
+\includegraphics[width=\linewidth]{01-basic.png}
+\captext{图 1\quad 创建、直接访问链接和多级解析}
+\end{minipage}\hfill
+\begin{minipage}[c]{.49\linewidth}
+\textbf{创建与访问。} 向 \code{a.txt} 写入 \code{hello}，再创建指向它的 \code{b.txt}。通过链接读取时，内容和 inode 编号均与目标文件一致。
+
+\textbf{不跟随。} 用 \code{O_NOFOLLOW} 打开 \code{b.txt}，\code{fstat()} 返回 \code{T_SYMLINK}，inode 编号与目标不同，读到的内容为 \code{a.txt}。
+
+\textbf{多级链接。} 创建指向 \code{b.txt} 的 \code{c.txt}。打开 \code{c.txt} 经过两次解析，最终读到 \code{hello}，且 inode 编号与 \code{a.txt} 相同。
+\end{minipage}
+
+\topic{06}{异常、边界与删除验证}
+\begin{minipage}[c]{.468\linewidth}
+\includegraphics[width=\linewidth]{02-complete.png}
+\captext{图 2\quad 悬空链接、循环保护、删除与最终结果}
+\end{minipage}\hfill
+\begin{minipage}[c]{.49\linewidth}
+\textbf{悬空链接。} 创建指向 \code{missing.txt} 的 \code{d.txt} 成功。只读打开返回 $-1$，加上 \code{O_NOFOLLOW} 后仍能读出保存的目标路径。
+
+\textbf{循环链接。} 让 \code{x.txt} 与 \code{y.txt} 相互指向。分别从两个入口打开均返回 $-1$。程序继续执行删除测试，说明循环没有阻塞进程。
+
+\textbf{删除链接。} 删除 \code{b.txt} 后，原链接本身无法打开，经过它的 \code{c.txt} 也无法到达目标。\code{a.txt} 的 inode 编号与内容保持不变。
+\end{minipage}
+
+\topic{07}{结论与回归检查}
+六项测试均通过，清理测试文件和目录后输出 \code{ALL TESTS PASSED}。两次连续执行都成功，说明正常完成后可以直接重复测试。原始终端记录见 \code{logs/symlinkcheck.log}。
+
+另在独立镜像中运行 xv6 自带的 \code{linktest}、\code{subdir}、\code{unlinkread} 和 \code{truncate1}。四项均通过，覆盖硬链接、子目录、删除后继续读取和文件截断。结果见 \code{logs/usertests.log}。
+
+\vfill
+{\small\color{muted}实验分支\quad \code{symlink-lab}\hfill 测试版本\quad \code{7e0bfdf}}
+\end{document}
