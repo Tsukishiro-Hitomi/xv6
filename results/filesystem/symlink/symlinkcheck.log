@@ -1,0 +1,15 @@
+
+xv6 kernel is booting
+
+hart 2 starting
+hart 1 starting
+init: starting sh
+$ symlinkcheck
+symlinkcheck: basic ok
+symlinkcheck: nofollow ok
+symlinkcheck: chain ok
+symlinkcheck: dangling ok
+symlinkcheck: cycle ok
+symlinkcheck: unlink ok
+symlinkcheck: ALL TESTS PASSED
+$ 

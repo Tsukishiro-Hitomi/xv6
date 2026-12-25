@@ -1,0 +1,23 @@
+
+xv6 kernel is booting
+
+hart 2 starting
+hart 1 starting
+init: starting sh
+$ usertests linktest
+usertests starting
+test linktest: OK
+ALL TESTS PASSED
+$ usertests subdir
+usertests starting
+test subdir: OK
+ALL TESTS PASSED
+$ usertests unlinkread
+usertests starting
+test unlinkread: OK
+ALL TESTS PASSED
+$ usertests truncate1
+usertests starting
+test truncate1: OK
+ALL TESTS PASSED
+$ 
