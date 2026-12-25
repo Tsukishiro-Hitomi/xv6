@@ -237,16 +237,37 @@ void
 balloc(int used)
 {
   uchar buf[BSIZE];
-  int i;
-
   printf("balloc: first %d blocks have been allocated\n", used);
-  assert(used < BPB);
-  bzero(buf, BSIZE);
-  for(i = 0; i < used; i++){
-    buf[i/8] = buf[i/8] | (0x1 << (i%8));
+  assert(used <= FSSIZE);
+  for(int base = 0; base < used; base += BPB){
+    bzero(buf, BSIZE);
+    for(int i = 0; i < BPB && base + i < used; i++)
+      buf[i/8] |= 1 << (i%8);
+    wsect(xint(sb.bmapstart) + base/BPB, buf);
   }
-  printf("balloc: write bitmap block at sector %d\n", sb.bmapstart);
-  wsect(sb.bmapstart, buf);
+}
+
+// Return a host-order block number, storing new entries in disk order.
+static uint
+allocaddr(uint *entry)
+{
+  if(*entry == 0){
+    assert(freeblock < FSSIZE);
+    *entry = xint(freeblock++);
+  }
+  return xint(*entry);
+}
+
+static uint
+indirect(uint block, uint index)
+{
+  uint a[NINDIRECT];
+  rsect(block, (char*)a);
+  if(a[index])
+    return xint(a[index]);
+  uint addr = allocaddr(&a[index]);
+  wsect(block, (char*)a);
+  return addr;
 }
 
 #define min(a, b) ((a) < (b) ? (a) : (b))
@@ -258,7 +279,6 @@ iappend(uint inum, void *xp, int n)
   uint fbn, off, n1;
   struct dinode din;
   char buf[BSIZE];
-  uint indirect[NINDIRECT];
   uint x;
 
   rinode(inum, &din);
@@ -268,20 +288,14 @@ iappend(uint inum, void *xp, int n)
     fbn = off / BSIZE;
     assert(fbn < MAXFILE);
     if(fbn < NDIRECT){
-      if(xint(din.addrs[fbn]) == 0){
-        din.addrs[fbn] = xint(freeblock++);
-      }
-      x = xint(din.addrs[fbn]);
+      x = allocaddr(&din.addrs[fbn]);
+    } else if(fbn < NDIRECT + NINDIRECT){
+      x = indirect(allocaddr(&din.addrs[NDIRECT]), fbn - NDIRECT);
     } else {
-      if(xint(din.addrs[NDIRECT]) == 0){
-        din.addrs[NDIRECT] = xint(freeblock++);
-      }
-      rsect(xint(din.addrs[NDIRECT]), (char*)indirect);
-      if(indirect[fbn - NDIRECT] == 0){
-        indirect[fbn - NDIRECT] = xint(freeblock++);
-        wsect(xint(din.addrs[NDIRECT]), (char*)indirect);
-      }
-      x = xint(indirect[fbn-NDIRECT]);
+      uint bn = fbn - NDIRECT - NINDIRECT;
+      uint root = allocaddr(&din.addrs[NDIRECT+1]);
+      uint leaf = indirect(root, bn / NINDIRECT);
+      x = indirect(leaf, bn % NINDIRECT);
     }
     n1 = min(n, (fbn + 1) * BSIZE - off);
     rsect(x, buf);
