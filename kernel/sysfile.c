@@ -12,6 +12,7 @@
 #include "spinlock.h"
 #include "proc.h"
 #include "fs.h"
+#include "fsinfo.h"
 #include "sleeplock.h"
 #include "file.h"
 #include "fcntl.h"
@@ -117,6 +118,17 @@ sys_fstat(void)
   if(argfd(0, 0, &f) < 0)
     return -1;
   return filestat(f, st);
+}
+
+uint64
+sys_fsinfo(void)
+{
+  uint64 addr;
+  struct fsinfo info;
+
+  argaddr(0, &addr);
+  getfsinfo(&info);
+  return copyout(myproc()->pagetable, addr, (char*)&info, sizeof(info));
 }
 
 // Create the path new as a link to the same inode as old.

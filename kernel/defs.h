@@ -1,6 +1,7 @@
 struct buf;
 struct context;
 struct file;
+struct fsinfo;
 struct inode;
 struct pipe;
 struct proc;
@@ -36,6 +37,7 @@ int             filewrite(struct file*, uint64, int n);
 
 // fs.c
 void            fsinit(int);
+void            getfsinfo(struct fsinfo*);
 int             dirlink(struct inode*, char*, uint);
 struct inode*   dirlookup(struct inode*, char*, uint*);
 struct inode*   ialloc(uint, short);

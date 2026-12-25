@@ -18,6 +18,7 @@
 #include "proc.h"
 #include "sleeplock.h"
 #include "fs.h"
+#include "fsinfo.h"
 #include "buf.h"
 #include "file.h"
 
@@ -44,6 +45,40 @@ fsinit(int dev) {
   if(sb.magic != FSMAGIC)
     panic("invalid file system");
   initlog(dev, &sb);
+}
+
+// Scan each bitmap and inode block once, holding one buffer at a time.
+void
+getfsinfo(struct fsinfo *info)
+{
+  struct buf *bp;
+
+  // The bitmap also covers metadata and has padding past the last block.
+  info->total_blocks = sb.nblocks;
+  info->free_blocks = 0;
+  uint b = sb.size - sb.nblocks;
+  while(b < sb.size){
+    bp = bread(ROOTDEV, BBLOCK(b, sb));
+    for(uint bit = b % BPB; bit < BPB && b < sb.size; bit++, b++){
+      if((bp->data[bit / 8] & (1 << (bit % 8))) == 0)
+        info->free_blocks++;
+    }
+    brelse(bp);
+  }
+
+  // Match ialloc(): inode zero is reserved and type zero means free.
+  info->total_inodes = sb.ninodes - 1;
+  info->free_inodes = 0;
+  uint inum = 1;
+  while(inum < sb.ninodes){
+    bp = bread(ROOTDEV, IBLOCK(inum, sb));
+    struct dinode *dip = (struct dinode*)bp->data;
+    for(uint i = inum % IPB; i < IPB && inum < sb.ninodes; i++, inum++){
+      if(dip[i].type == 0)
+        info->free_inodes++;
+    }
+    brelse(bp);
+  }
 }
 
 // Zero a block.

@@ -57,6 +57,8 @@ OBJCOPY = $(TOOLPREFIX)objcopy
 OBJDUMP = $(TOOLPREFIX)objdump
 
 CFLAGS = -Wall -Werror -O -fno-omit-frame-pointer -ggdb -gdwarf-2
+# Keep the C dialect and QEMU target stable across toolchain versions.
+CFLAGS += -std=gnu17 -march=rv64gc
 CFLAGS += -MD
 CFLAGS += -mcmodel=medany
 # CFLAGS += -ffreestanding -fno-common -nostdlib -mno-relax
@@ -126,6 +128,7 @@ UPROGS=\
 	$U/_cat\
 	$U/_echo\
 	$U/_forktest\
+	$U/_fsinfo\
 	$U/_grep\
 	$U/_init\
 	$U/_kill\
